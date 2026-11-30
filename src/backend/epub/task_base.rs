@@ -5,10 +5,7 @@ use super::workspace::{resolve_reference, EpubWorkspace};
 use crate::encoding::{decode_epub_text, TextKind};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
-};
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ResourceType {
@@ -114,26 +111,6 @@ impl ParsedBook {
             items,
             toc_id,
         })
-    }
-
-    pub fn ensure_all_resources_are_manifested(
-        &self,
-        workspace: &EpubWorkspace,
-    ) -> Result<(), String> {
-        let known: BTreeSet<&str> = self
-            .items
-            .iter()
-            .map(|item| item.source_path.as_str())
-            .collect();
-        for path in workspace.members.keys() {
-            if path == "mimetype" || path.starts_with("META-INF/") || path == &self.opf_path {
-                continue;
-            }
-            if !known.contains(path.as_str()) {
-                return Err(format!("存在未登记资源，当前 Rust 实现暂不支持: {path}"));
-            }
-        }
-        Ok(())
     }
 }
 

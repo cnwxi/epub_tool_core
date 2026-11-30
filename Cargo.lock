@@ -545,14 +545,16 @@ dependencies = [
 
 [[package]]
 name = "epub_tool_core"
-version = "26.9.21"
+version = "26.11.30"
 dependencies = [
  "blitz-dom",
  "blitz-html",
  "blitz-traits",
+ "cssparser 0.37.0",
  "dom_query",
  "encoding_rs",
  "fontdue",
+ "html5ever 0.39.0",
  "icu_properties",
  "image",
  "ndarray",

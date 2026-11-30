@@ -96,6 +96,160 @@ fn task_engine_preserves_suffix_skip_events_and_epub_round_trip() {
 }
 
 #[test]
+fn epub_rewrites_keep_unreferenced_members_by_path_and_bytes() {
+    let directory = TestDirectory::new("opaque-members");
+    let input = directory.path().join("book.epub");
+    let marker = "f1b54ac8-9f29-45c5-98a1-1b941a3c5170-3-downloaded";
+    let extras: &[(&str, &[u8])] = &[
+        (marker, b""),
+        ("OPS/private/标记.bin", b"\0\xff\x01"),
+        ("META-INF/custom-marker.txt", b"user marker\r\n"),
+    ];
+    write_test_epub_with(
+        &input,
+        extras,
+        Some((
+            "OPS/Styles/book.css",
+            r#"/* url('../../f1b54ac8-9f29-45c5-98a1-1b941a3c5170-3-downloaded') */
+            .body { content: '../private/标记.bin'; }"#,
+        )),
+    );
+
+    let mut source = input.clone();
+    for (task_id, task_type) in [
+        ("reformat", TaskType::ReformatEpub),
+        ("encrypt", TaskType::EncryptEpub),
+        ("decrypt", TaskType::DecryptEpub),
+    ] {
+        let (result, events) = run_task(
+            directory.path(),
+            task_id,
+            task_type,
+            source,
+            TaskOptions::Empty,
+        );
+        assert_eq!(result.summary.success, 1, "{result:?}");
+        source = PathBuf::from(&result.outputs[0]);
+        for (name, bytes) in extras {
+            assert_eq!(archive_bytes(&source, name), *bytes);
+        }
+        let opf = archive_text(&source, "OEBPS/content.opf");
+        assert!(!opf.contains(marker));
+        assert!(!opf.contains("custom-marker.txt"));
+        assert!(events
+            .iter()
+            .any(|event| event.message.contains("保留 3 个未登记文件")));
+    }
+}
+
+#[test]
+fn epub_rewrite_rejects_referenced_members_and_output_collisions() {
+    let directory = TestDirectory::new("opaque-member-errors");
+    for (label, extra, replacement, error) in [
+        (
+            "html",
+            "OPS/private/mark&1.bin",
+            Some((
+                "OPS/Text/chapter.xhtml",
+                r#"<html><body><img src='../private/mark&amp;1.bin?x=1#y'/></body></html>"#,
+            )),
+            "存在被引用的未登记资源",
+        ),
+        (
+            "srcset",
+            "OPS/private/mark.png",
+            Some((
+                "OPS/Text/chapter.xhtml",
+                r#"<html><body><img srcset='data:image/png;base64,iVBOR 1x, ../private/mark.png 2x'/></body></html>"#,
+            )),
+            "存在被引用的未登记资源",
+        ),
+        (
+            "root-relative",
+            "OPS/private/mark.png",
+            Some((
+                "OPS/Text/chapter.xhtml",
+                r#"<html><body><img src='/OPS/private/mark.png'/></body></html>"#,
+            )),
+            "存在被引用的未登记资源",
+        ),
+        (
+            "style-element",
+            "OPS/private/mark.bin",
+            Some((
+                "OPS/Text/chapter.xhtml",
+                r#"<html><head><style><![CDATA[.mark { background: url('../private/mark.bin') }]]></style></head></html>"#,
+            )),
+            "存在被引用的未登记资源",
+        ),
+        (
+            "css",
+            "OPS/private/mark.bin",
+            Some((
+                "OPS/Styles/book.css",
+                r#"@media all { .mark { background: url('../private/\6d ark.bin') } }"#,
+            )),
+            "存在被引用的未登记资源",
+        ),
+        (
+            "css-import",
+            "OPS/private/mark.css",
+            Some(("OPS/Styles/book.css", r#"@import '../private/mark.css';"#)),
+            "存在被引用的未登记资源",
+        ),
+        (
+            "ncx",
+            "OPS/private/mark.bin",
+            Some((
+                "OPS/toc.ncx",
+                r#"<ncx><navMap><navPoint><content src='private/mark.bin'/></navPoint></navMap></ncx>"#,
+            )),
+            "存在被引用的未登记资源",
+        ),
+        (
+            "collision",
+            "OEBPS/content.opf",
+            None,
+            "未登记文件与 EPUB 重建路径冲突",
+        ),
+        (
+            "ancestor",
+            "OEBPS/Text",
+            None,
+            "未登记文件与 EPUB 重建路径冲突",
+        ),
+        (
+            "descendant",
+            "OEBPS/Text/chapter.xhtml/marker",
+            None,
+            "未登记文件与 EPUB 重建路径冲突",
+        ),
+    ] {
+        let input = directory.path().join(format!("{label}.epub"));
+        write_test_epub_with(&input, &[(extra, b"marker")], replacement);
+        let request = TaskSpec {
+            task_id: label.into(),
+            task_type: TaskType::ReformatEpub,
+            input_files: vec![input.clone()],
+            output_dir: Some(directory.path().to_path_buf()),
+            options: TaskOptions::Empty,
+        };
+        assert!(!supports(&request), "{label}");
+        let result = run(
+            request,
+            EngineConfig::new(directory.path().join("errors.log")),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(result.summary.failed, 1, "{result:?}");
+        assert!(result.outputs.is_empty());
+        assert!(result.errors[0].message.contains(error), "{result:?}");
+        assert!(result.errors[0].message.contains(extra), "{result:?}");
+        assert_eq!(archive_bytes(&input, extra), b"marker");
+    }
+}
+
+#[test]
 fn chinese_conversion_uses_stable_direction_suffix_and_rust_resources() {
     let directory = TestDirectory::new("chinese-regression");
     let input = directory.path().join("book.epub");
@@ -387,6 +541,10 @@ fn patch_zip_flag(
 }
 
 fn write_test_epub(path: &Path) {
+    write_test_epub_with(path, &[], None);
+}
+
+fn write_test_epub_with(path: &Path, extras: &[(&str, &[u8])], replacement: Option<(&str, &str)>) {
     let file = fs::File::create(path).unwrap();
     let mut archive = ZipWriter::new(file);
     archive
@@ -424,6 +582,9 @@ fn write_test_epub(path: &Path) {
                 SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
             )
             .unwrap();
+        let content = replacement
+            .filter(|(member, _)| *member == name)
+            .map_or(content, |(_, value)| value);
         archive.write_all(content.as_bytes()).unwrap();
     }
     archive
@@ -433,6 +594,12 @@ fn write_test_epub(path: &Path) {
         )
         .unwrap();
     archive.write_all(&fixture_png(32, 32)).unwrap();
+    for (name, bytes) in extras {
+        archive
+            .start_file::<_, ()>(*name, SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(bytes).unwrap();
+    }
     archive.finish().unwrap();
 }
 

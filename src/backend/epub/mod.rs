@@ -3,6 +3,7 @@ mod encrypt_epub;
 mod reformat_epub;
 mod rewrite_engine;
 mod task_base;
+mod unmanifested;
 pub(crate) mod workspace;
 
 pub(crate) use decrypt_epub::DecryptEpubTask;
