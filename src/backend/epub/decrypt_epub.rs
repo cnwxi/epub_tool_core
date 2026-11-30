@@ -22,7 +22,7 @@ impl EpubTask for DecryptEpubTask {
 
     fn supports_input(&self, input: &Path, _options: &TaskOptions) -> bool {
         EpubWorkspace::load(input, |_| {})
-            .and_then(|workspace| supports_rewrite(&workspace))
+            .and_then(|workspace| supports_rewrite(&workspace, RewriteMode::Decrypt))
             .is_ok()
     }
 
